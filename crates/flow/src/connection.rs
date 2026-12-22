@@ -127,6 +127,106 @@ pub struct ConnectionFeatures {
     pub average_packet_size: f64,
 }
 
+/// Features the ML model is trained on, in the order it expects them: all
+/// of `ConnectionFeatures` except the four flag counts, which CICIDS2017
+/// records incorrectly (see DECISIONS.md). The training binary selects CSV
+/// columns by these names and stores the list it used in the model file,
+/// so training and inference can't silently disagree on order.
+pub const MODEL_FEATURES: [&str; 39] = [
+    "destination_port",
+    "flow_duration",
+    "total_fwd_packets",
+    "total_bwd_packets",
+    "total_length_fwd_packets",
+    "total_length_bwd_packets",
+    "fwd_packet_length_max",
+    "fwd_packet_length_min",
+    "fwd_packet_length_mean",
+    "fwd_packet_length_std",
+    "bwd_packet_length_max",
+    "bwd_packet_length_min",
+    "bwd_packet_length_mean",
+    "bwd_packet_length_std",
+    "flow_bytes_per_sec",
+    "flow_packets_per_sec",
+    "flow_iat_mean",
+    "flow_iat_std",
+    "flow_iat_max",
+    "flow_iat_min",
+    "fwd_iat_total",
+    "fwd_iat_mean",
+    "fwd_iat_std",
+    "fwd_iat_max",
+    "fwd_iat_min",
+    "bwd_iat_total",
+    "bwd_iat_mean",
+    "bwd_iat_std",
+    "bwd_iat_max",
+    "bwd_iat_min",
+    "fwd_packets_per_sec",
+    "bwd_packets_per_sec",
+    "min_packet_length",
+    "max_packet_length",
+    "packet_length_mean",
+    "packet_length_std",
+    "packet_length_variance",
+    "down_up_ratio",
+    "average_packet_size",
+];
+
+impl ConnectionFeatures {
+    /// Looks a feature up by its field name (also its column name in the
+    /// cleaned training CSV). The single place names map to fields.
+    pub fn value(&self, name: &str) -> Option<f64> {
+        Some(match name {
+            "destination_port" => self.destination_port,
+            "flow_duration" => self.flow_duration,
+            "total_fwd_packets" => self.total_fwd_packets,
+            "total_bwd_packets" => self.total_bwd_packets,
+            "total_length_fwd_packets" => self.total_length_fwd_packets,
+            "total_length_bwd_packets" => self.total_length_bwd_packets,
+            "fwd_packet_length_max" => self.fwd_packet_length_max,
+            "fwd_packet_length_min" => self.fwd_packet_length_min,
+            "fwd_packet_length_mean" => self.fwd_packet_length_mean,
+            "fwd_packet_length_std" => self.fwd_packet_length_std,
+            "bwd_packet_length_max" => self.bwd_packet_length_max,
+            "bwd_packet_length_min" => self.bwd_packet_length_min,
+            "bwd_packet_length_mean" => self.bwd_packet_length_mean,
+            "bwd_packet_length_std" => self.bwd_packet_length_std,
+            "flow_bytes_per_sec" => self.flow_bytes_per_sec,
+            "flow_packets_per_sec" => self.flow_packets_per_sec,
+            "flow_iat_mean" => self.flow_iat_mean,
+            "flow_iat_std" => self.flow_iat_std,
+            "flow_iat_max" => self.flow_iat_max,
+            "flow_iat_min" => self.flow_iat_min,
+            "fwd_iat_total" => self.fwd_iat_total,
+            "fwd_iat_mean" => self.fwd_iat_mean,
+            "fwd_iat_std" => self.fwd_iat_std,
+            "fwd_iat_max" => self.fwd_iat_max,
+            "fwd_iat_min" => self.fwd_iat_min,
+            "bwd_iat_total" => self.bwd_iat_total,
+            "bwd_iat_mean" => self.bwd_iat_mean,
+            "bwd_iat_std" => self.bwd_iat_std,
+            "bwd_iat_max" => self.bwd_iat_max,
+            "bwd_iat_min" => self.bwd_iat_min,
+            "fwd_packets_per_sec" => self.fwd_packets_per_sec,
+            "bwd_packets_per_sec" => self.bwd_packets_per_sec,
+            "min_packet_length" => self.min_packet_length,
+            "max_packet_length" => self.max_packet_length,
+            "packet_length_mean" => self.packet_length_mean,
+            "packet_length_std" => self.packet_length_std,
+            "packet_length_variance" => self.packet_length_variance,
+            "fin_flag_count" => self.fin_flag_count,
+            "syn_flag_count" => self.syn_flag_count,
+            "rst_flag_count" => self.rst_flag_count,
+            "ack_flag_count" => self.ack_flag_count,
+            "down_up_ratio" => self.down_up_ratio,
+            "average_packet_size" => self.average_packet_size,
+            _ => return None,
+        })
+    }
+}
+
 pub struct FinishedConnection {
     pub key: ConnectionKey,
     pub initiator: Endpoint,
@@ -806,6 +906,31 @@ mod tests {
         assert_eq!(f.total_length_fwd_packets + f.total_length_bwd_packets, 8.0);
         assert!((f.flow_bytes_per_sec - 8.0 / 40e-6).abs() < 1e-6);
         assert!((f.flow_packets_per_sec - 2.0 / 40e-6).abs() < 1e-6);
+    }
+
+    // Every model feature must resolve to a field, and the broken flag
+    // counts must stay out of the model even though `value` knows them.
+    #[test]
+    fn model_features_all_resolve_and_exclude_flag_counts() {
+        let mut t = table();
+        t.record(&tcp((ip(1), 40_000), (ip(2), 80), 0, 10, no_flags()));
+        t.finish_all();
+        let f = only_finished(&mut t).features;
+
+        for name in MODEL_FEATURES {
+            assert!(f.value(name).is_some(), "{name} doesn't map to a field");
+        }
+        for flag in [
+            "fin_flag_count",
+            "syn_flag_count",
+            "rst_flag_count",
+            "ack_flag_count",
+        ] {
+            assert!(!MODEL_FEATURES.contains(&flag));
+            assert!(f.value(flag).is_some());
+        }
+        assert_eq!(f.value("not_a_feature"), None);
+        assert_eq!(f.value("total_length_fwd_packets"), Some(10.0));
     }
 
     #[test]

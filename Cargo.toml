@@ -5,7 +5,7 @@ members = [
     "crates/parser",
     "crates/flow",
     "crates/detect",
-    "crates/cli",
+    "crates/cli", "crates/train",
 ]
 
 [workspace.package]

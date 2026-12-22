@@ -1,0 +1,21 @@
+[package]
+name = "train"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rustsentry-train"
+path = "src/main.rs"
+
+[dependencies]
+detect = { path = "../detect" }
+flow = { path = "../flow" }
+anyhow.workspace = true
+serde_json.workspace = true
+clap = { version = "4.6.7", features = ["derive"] }
+csv = "1"
+linfa = "0.7"
+linfa-trees = { version = "0.7", features = ["serde"] }
+ndarray = "0.15"
+rand = "0.8"              # matches linfa 0.7's rand; seeded for a reproducible split
