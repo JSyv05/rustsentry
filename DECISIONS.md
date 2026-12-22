@@ -284,3 +284,77 @@ a paper trail since your advisor is on sabbatical during grading.
   Excluding webhooks — rejected for now; Webhooks provide an easy and low-cost way to incorporate real time notifications to a 
   company ecosystem (Slack for example). Decision can be changed if webhooks prove to be a security vulnerability or if
   they actively hinder the performance of the program.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Train the ML classifier on CICIDS2017, using only the
+  Friday afternoon captures from its pre-extracted "MachineLearningCSV"
+  release: `Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv` and
+  `Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv`. Raw files go under
+  `test-data/datasets/` (gitignored).
+- **Why:** Time constraints call for the smallest subset of the dataset
+  that still covers this project's detectors. Friday afternoon is the
+  only day containing both a port scan and a flood-style DoS attack, and
+  each file mixes attack and benign traffic, so either one is a
+  self-contained labeled set without pulling in another day. Using the
+  CSVs instead of the raw PCAPs (tens of GB) keeps the download and
+  preprocessing small. Known limitations, to carry into the evaluation
+  section of the final report:
+  - CICIDS2017 has no true SYN flood. Friday's DDoS is LOIC (largely an
+    HTTP flood), so the classifier learns flood-style DoS in general,
+    not the half-open-connection signature `syn_flood.rs` targets.
+  - The CSVs need cleaning before training: leading whitespace in column
+    names, a duplicated `Fwd Header Length` column, and `Infinity`/`NaN`
+    values in `Flow Bytes/s` and `Flow Packets/s`.
+  - Published work (Engelen et al., 2021) documents labeling and
+    flow-construction errors in parts of CICIDS2017; cite it rather than
+    have a reviewer raise it.
+- **Alternatives considered:** Other CICIDS2017 days — rejected. Tuesday
+  is brute force (scoped out, see 09/30/2026 entry); Wednesday's DoS
+  attacks are HTTP-layer (Slowloris is a possible later use for the
+  Slowloris backlog item); Thursday is web attacks and infiltration.
+  Monday (benign only) — held in reserve, only needed if the Friday files
+  turn out short on benign examples. CIC-DDoS2019 (same lab, includes a
+  real SYN flood class) — deferred; would close the SYN flood gap, but
+  adds a second dataset with its own cleaning and format work. NSL-KDD /
+  UNSW-NB15 (the plan's other listed options) — not pursued; CICIDS2017's
+  port scan and DoS labels map most directly onto the existing detectors.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Track flows in two separate tables. The existing
+  `flow::SlidingWindowCounters`, keyed on (src_ip, dst_ip, protocol), stays
+  unchanged and keeps feeding the rule-based detectors. A new
+  connection-level table, keyed on the 5-tuple (src/dst IP and port,
+  protocol) and bidirectional, is added solely to produce feature vectors
+  for the ML classifier. Both are updated from the same parsed
+  `PacketSummary` stream.
+- **Why:** The two detector families need different flow definitions. The
+  training dataset (CICIDS2017, produced by CICFlowMeter) describes
+  traffic as bidirectional per-connection flows, with forward/backward
+  statistics (packet-length and inter-arrival-time distributions, header
+  lengths, per-flag counts) and FIN/RST/timeout-based flow termination.
+  The rule-based detectors instead rely on host-level aggregation: a SYN
+  flood collapses into one entry per (src, dst) pair, and
+  `port_scan::check` relies on `distinct_dst_ports` accumulating within a
+  flow. A separate table lets the ML side match CICFlowMeter's flow
+  semantics as closely as practical without changing the tested
+  rule-based pipeline. Known cost: the connection table is where a SYN
+  flood with randomized/incrementing source ports (`hping3`'s default)
+  creates one entry per packet, so it needs its own eviction policy and
+  bounded growth — the same unbounded-growth risk raised in the
+  09/01/2026 entry.
+- **Alternatives considered:** Adding ports to the existing `FlowKey` —
+  rejected. It matches the dataset's flow boundaries but not its
+  bidirectionality, termination rules, or feature set, so it solves only
+  part of the mismatch. It would also break `port_scan::check` (every flow
+  would hold exactly one distinct destination port, so the per-source max
+  would always be 1), require updating every test that builds a
+  `FlowKey`, and turn each packet of a source-port-randomized SYN flood
+  into its own entry in the table the rule-based detectors iterate every
+  tick. Training only on dataset columns reproducible from the existing
+  flow state — not rejected outright, but kept as a fallback: far fewer
+  usable features, and the host-level flow definition still wouldn't line
+  up with the dataset's per-connection rows.
