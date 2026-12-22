@@ -36,6 +36,7 @@ pub fn sample_tcp_packet(
         protocol: Protocol::Tcp,
         tcp_flags,
         payload_len: 80,
+        eth_padding: 0,
     }
 }
 

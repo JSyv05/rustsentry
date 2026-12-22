@@ -2,6 +2,8 @@
 //! over sliding time windows. This is the shared primitive every detector
 //! in `detect` builds on (week 3 in the capstone plan).
 
+pub mod connection;
+
 use parser::MICROS_PER_SEC;
 use parser::PacketSummary;
 use parser::Protocol;
@@ -212,6 +214,7 @@ mod tests {
             protocol: Protocol::Tcp,
             tcp_flags: Some(TcpFlags::default()),
             payload_len,
+            eth_padding: 0,
         }
     }
 

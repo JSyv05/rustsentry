@@ -286,90 +286,6 @@ a paper trail since your advisor is on sabbatical during grading.
 ---
 
 - **Date:** 09/30/2026
-<<<<<<< HEAD
-- **Decision:** Daemon mode and Webhooks added as part of the project. Priority set to 3 and 4 respectively. reorders current
-  backlog as of 09/29
-- **Why:** Rustsentry is intended to operate on servers, and daemon mode/webhooks are important to server deployment.
-- **Alternatives considered:** Excluding daemon mode — rejected; daemon mode at this point is a low-cost
-  implementation that only requires a clean shutdown process given our previous design choices.
-  Excluding webhooks — rejected for now; Webhooks provide an easy and low-cost way to incorporate real time notifications to a 
-  company ecosystem (Slack for example). Decision can be changed if webhooks prove to be a security vulnerability or if
-  they actively hinder the performance of the program.
-
----
-
-- **Date:** 12/22/2026
-- **Decision:** Train the ML classifier on CICIDS2017, using only the
-  Friday afternoon captures from its pre-extracted "MachineLearningCSV"
-  release: `Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv` and
-  `Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv`. Raw files go under
-  `test-data/datasets/` (gitignored).
-- **Why:** Time constraints call for the smallest subset of the dataset
-  that still covers this project's detectors. Friday afternoon is the
-  only day containing both a port scan and a flood-style DoS attack, and
-  each file mixes attack and benign traffic, so either one is a
-  self-contained labeled set without pulling in another day. Using the
-  CSVs instead of the raw PCAPs (tens of GB) keeps the download and
-  preprocessing small. Known limitations, to carry into the evaluation
-  section of the final report:
-  - CICIDS2017 has no true SYN flood. Friday's DDoS is LOIC (largely an
-    HTTP flood), so the classifier learns flood-style DoS in general,
-    not the half-open-connection signature `syn_flood.rs` targets.
-  - The CSVs need cleaning before training: leading whitespace in column
-    names, a duplicated `Fwd Header Length` column, and `Infinity`/`NaN`
-    values in `Flow Bytes/s` and `Flow Packets/s`.
-  - Published work (Engelen et al., 2021) documents labeling and
-    flow-construction errors in parts of CICIDS2017; cite it rather than
-    have a reviewer raise it.
-- **Alternatives considered:** Other CICIDS2017 days — rejected. Tuesday
-  is brute force (scoped out, see 09/30/2026 entry); Wednesday's DoS
-  attacks are HTTP-layer (Slowloris is a possible later use for the
-  Slowloris backlog item); Thursday is web attacks and infiltration.
-  Monday (benign only) — held in reserve, only needed if the Friday files
-  turn out short on benign examples. CIC-DDoS2019 (same lab, includes a
-  real SYN flood class) — deferred; would close the SYN flood gap, but
-  adds a second dataset with its own cleaning and format work. NSL-KDD /
-  UNSW-NB15 (the plan's other listed options) — not pursued; CICIDS2017's
-  port scan and DoS labels map most directly onto the existing detectors.
-
----
-
-- **Date:** 12/22/2026
-- **Decision:** Track flows in two separate tables. The existing
-  `flow::SlidingWindowCounters`, keyed on (src_ip, dst_ip, protocol), stays
-  unchanged and keeps feeding the rule-based detectors. A new
-  connection-level table, keyed on the 5-tuple (src/dst IP and port,
-  protocol) and bidirectional, is added solely to produce feature vectors
-  for the ML classifier. Both are updated from the same parsed
-  `PacketSummary` stream.
-- **Why:** The two detector families need different flow definitions. The
-  training dataset (CICIDS2017, produced by CICFlowMeter) describes
-  traffic as bidirectional per-connection flows, with forward/backward
-  statistics (packet-length and inter-arrival-time distributions, header
-  lengths, per-flag counts) and FIN/RST/timeout-based flow termination.
-  The rule-based detectors instead rely on host-level aggregation: a SYN
-  flood collapses into one entry per (src, dst) pair, and
-  `port_scan::check` relies on `distinct_dst_ports` accumulating within a
-  flow. A separate table lets the ML side match CICFlowMeter's flow
-  semantics as closely as practical without changing the tested
-  rule-based pipeline. Known cost: the connection table is where a SYN
-  flood with randomized/incrementing source ports (`hping3`'s default)
-  creates one entry per packet, so it needs its own eviction policy and
-  bounded growth — the same unbounded-growth risk raised in the
-  09/01/2026 entry.
-- **Alternatives considered:** Adding ports to the existing `FlowKey` —
-  rejected. It matches the dataset's flow boundaries but not its
-  bidirectionality, termination rules, or feature set, so it solves only
-  part of the mismatch. It would also break `port_scan::check` (every flow
-  would hold exactly one distinct destination port, so the per-source max
-  would always be 1), require updating every test that builds a
-  `FlowKey`, and turn each packet of a source-port-randomized SYN flood
-  into its own entry in the table the rule-based detectors iterate every
-  tick. Training only on dataset columns reproducible from the existing
-  flow state — not rejected outright, but kept as a fallback: far fewer
-  usable features, and the host-level flow definition still wouldn't line
-  up with the dataset's per-connection rows.
-=======
 - **Decision:** Daemon mode and Webhooks added as part of the project. Priority
   set to 3 and 4 respectively. reorders current backlog as of 09/29
 - **Why:** Rustsentry is intended to operate on servers, and daemon
@@ -454,4 +370,261 @@ a paper trail since your advisor is on sabbatical during grading.
   higher-stakes deliverable for the capstone, and daemon mode/webhooks don't
   depend on it, so there's no cost to deferring them back to their planned
   slots.
->>>>>>> 8b6a5e3a561586d3f074cda94015d08fa3f92348
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Train the ML classifier on CICIDS2017, using only the
+  Friday afternoon captures from its pre-extracted "MachineLearningCSV"
+  release: `Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv` and
+  `Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv`. Raw files go under
+  `test-data/datasets/` (gitignored).
+- **Why:** Time constraints call for the smallest subset of the dataset
+  that still covers this project's detectors. Friday afternoon is the
+  only day containing both a port scan and a flood-style DoS attack, and
+  each file mixes attack and benign traffic, so either one is a
+  self-contained labeled set without pulling in another day. Using the
+  CSVs instead of the raw PCAPs (tens of GB) keeps the download and
+  preprocessing small. Known limitations, to carry into the evaluation
+  section of the final report:
+  - CICIDS2017 has no true SYN flood. Friday's DDoS is LOIC (largely an
+    HTTP flood), so the classifier learns flood-style DoS in general,
+    not the half-open-connection signature `syn_flood.rs` targets.
+  - The CSVs need cleaning before training: leading whitespace in column
+    names, a duplicated `Fwd Header Length` column, and `Infinity`/`NaN`
+    values in `Flow Bytes/s` and `Flow Packets/s`.
+  - Published work (Engelen et al., 2021) documents labeling and
+    flow-construction errors in parts of CICIDS2017; cite it rather than
+    have a reviewer raise it.
+- **Alternatives considered:** Other CICIDS2017 days — rejected. Tuesday
+  is brute force (scoped out, see 09/30/2026 entry); Wednesday's DoS
+  attacks are HTTP-layer (Slowloris is a possible later use for the
+  Slowloris backlog item); Thursday is web attacks and infiltration.
+  Monday (benign only) — held in reserve, only needed if the Friday files
+  turn out short on benign examples. CIC-DDoS2019 (same lab, includes a
+  real SYN flood class) — deferred; would close the SYN flood gap, but
+  adds a second dataset with its own cleaning and format work. NSL-KDD /
+  UNSW-NB15 (the plan's other listed options) — not pursued; CICIDS2017's
+  port scan and DoS labels map most directly onto the existing detectors.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Track flows in two separate tables. The existing
+  `flow::SlidingWindowCounters`, keyed on (src_ip, dst_ip, protocol), stays
+  unchanged and keeps feeding the rule-based detectors. A new
+  connection-level table, keyed on the 5-tuple (src/dst IP and port,
+  protocol) and bidirectional, is added solely to produce feature vectors
+  for the ML classifier. Both are updated from the same parsed
+  `PacketSummary` stream.
+- **Why:** The two detector families need different flow definitions. The
+  training dataset (CICIDS2017, produced by CICFlowMeter) describes
+  traffic as bidirectional per-connection flows, with forward/backward
+  statistics (packet-length and inter-arrival-time distributions, header
+  lengths, per-flag counts) and FIN/RST/timeout-based flow termination.
+  The rule-based detectors instead rely on host-level aggregation: a SYN
+  flood collapses into one entry per (src, dst) pair, and
+  `port_scan::check` relies on `distinct_dst_ports` accumulating within a
+  flow. A separate table lets the ML side match CICFlowMeter's flow
+  semantics as closely as practical without changing the tested
+  rule-based pipeline. Known cost: the connection table is where a SYN
+  flood with randomized/incrementing source ports (`hping3`'s default)
+  creates one entry per packet, so it needs its own eviction policy and
+  bounded growth — the same unbounded-growth risk raised in the
+  09/01/2026 entry.
+- **Alternatives considered:** Adding ports to the existing `FlowKey` —
+  rejected. It matches the dataset's flow boundaries but not its
+  bidirectionality, termination rules, or feature set, so it solves only
+  part of the mismatch. It would also break `port_scan::check` (every flow
+  would hold exactly one distinct destination port, so the per-source max
+  would always be 1), require updating every test that builds a
+  `FlowKey`, and turn each packet of a source-port-randomized SYN flood
+  into its own entry in the table the rule-based detectors iterate every
+  tick. Training only on dataset columns reproducible from the existing
+  flow state — not rejected outright, but kept as a fallback: far fewer
+  usable features, and the host-level flow definition still wouldn't line
+  up with the dataset's per-connection rows.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Exclude CICIDS2017's TCP flag-count columns (`FIN`, `SYN`,
+  `RST`, `ACK Flag Count`) from ML training. `flow::connection` still
+  computes them (its counts are correct), but they aren't fed to the model.
+- **Why:** The dataset's flag columns don't record what their names claim.
+  Checked against the cleaned Friday data (511,928 rows,
+  `scripts/clean_cicids.sql`):
+  - No row in any flag column exceeds 1, so they're at best binary, not
+    counts.
+  - `SYN Flag Count` is 0 for all 128,008 DDoS rows and all 158,930
+    PortScan rows — impossible, since every TCP connection and every SYN
+    scan probe starts with a SYN.
+  - `PSH Flag Count` is set on 158,862 of 158,930 PortScan rows (99.96%),
+    though scan probes don't use PSH.
+  - In BENIGN rows, `SYN Flag Count` and `Fwd PSH Flags` are both set on
+    exactly 13,511 rows, suggesting mislabeled columns or flags read from
+    the wrong bits.
+
+  Training on these would teach the model that scans look like "0 SYN,
+  1 PSH", while live traffic through `flow::connection` shows the real
+  SYN/RST pattern — so live inputs would look nothing like training inputs
+  in these columns. Consequence: without flags, the model recognizes scans
+  by connection *shape* (one tiny packet each way, near-zero duration),
+  which is the same for SYN, connect, FIN, Null, and Xmas scans against a
+  closed port. It can still catch common scans but can't tell scan types
+  apart. Note also that a per-connection model can't see what actually
+  makes a scan a scan — many probes across many ports — which the
+  rule-based `port_scan` detector does; useful for the rule-based vs. ML
+  comparison. For reference, the PortScan rows are almost entirely one
+  packet each way (157,448 of 158,930), split between nmap connect-scan
+  probes (`-sT`: 40-byte TCP header, window 29200, ~79k rows) and SYN-scan
+  probes (`-sS`: 24-byte header, window 1024, ~78k rows).
+- **Alternatives considered:** Keeping the flag columns — rejected; the
+  model would learn CICFlowMeter's errors, not real flag behavior.
+  Reproducing CICFlowMeter's flag bugs in `flow::connection` so live data
+  matches training — rejected; the exact bug isn't documented well enough
+  to reproduce reliably, and it would make the live features wrong on
+  purpose. Correcting the training data — not possible; the raw per-packet
+  flags aren't recoverable from flow-level CSV rows.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Match the dataset: count Ethernet padding in
+  `flow::connection`'s packet-length features, as CICFlowMeter does.
+  `parser::PacketSummary` gains an `eth_padding` field (bytes in the frame
+  after the IP packet), kept separate from `payload_len`. Only
+  `flow::connection` adds the two together; `payload_len` itself and the
+  rule-based detectors' byte counts stay accurate and unchanged.
+- **Why:** Frames shorter than Ethernet's 60-byte minimum get padded with
+  zero bytes. In the PortScan rows, nmap SYN-scan probes show 2 bytes of
+  forward payload and the RST replies 6 bytes, though neither packet
+  carries data: 14 (Ethernet) + 20 (IP) + 24 (TCP with MSS option) = 58
+  bytes, padded by 2; 14 + 20 + 20 = 54 bytes, padded by 6. CICFlowMeter
+  counted the padding. `parser::parse_frame` correctly reports 0 payload
+  bytes for the same padded SYN (verified with a hand-built 60-byte
+  frame), because `pnet` bounds the IP payload by the IP header's total
+  length. So every tiny packet — exactly what scans and floods consist
+  of — has different length features live than in training, and length
+  features are among the model's most informative inputs.
+- **Alternatives considered:** Match the dataset by counting padding in
+  `flow::connection` (e.g. also record each packet's frame length and
+  derive padded payload from it) — less accurate as a measurement, but
+  keeps training and live features consistent, which is what the
+  classifier depends on; chosen. Carrying padding as its own
+  `PacketSummary` field rather than replacing `payload_len` keeps the
+  accurate value available everywhere else; it's a property of every
+  Ethernet frame, not a protocol-specific add-on, so it doesn't conflict
+  with the 09/07/2026 guidance against bolting protocol fields onto
+  `PacketSummary`. Keep accurate lengths and remove
+  padding from the training data instead — hard to do correctly, since
+  padding varies per packet and the CSVs only hold flow-level totals and
+  statistics. Ignore the mismatch — rejected; it would systematically skew
+  the features of exactly the traffic the classifier is meant to detect.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Keep exact duplicate rows in the training data; don't
+  deduplicate before the train/test split.
+- **Why:** Duplicates reflect real traffic frequency — scan probes and
+  flood packets genuinely do produce identical flows — so removing them
+  changes the class balance away from what the capture actually contained
+  (PortScan would drop from ~159k rows to ~91k). The weighting effect on
+  training is mild here: the duplicates are spread across many small
+  groups (the most-repeated PortScan pattern appears only 16 times among
+  429,099 distinct rows). Known consequence, to carry into the evaluation
+  section: with a random split, identical rows can land in both the
+  training and test sets, so the model is partly tested on examples it
+  has already seen, and reported precision/recall may be optimistic.
+- **Alternatives considered:** Deduplicating before splitting — rejected
+  for now; it removes the test-set overlap but also discards real
+  frequency information. Group-aware splitting (keep duplicates, but put
+  every copy of an identical row on the same side of the split) — not
+  chosen yet; it would keep both the frequency information and an honest
+  test set, and remains an option if evaluation results look inflated.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Defer the `destination_port` decision until training
+  begins: train once with it and once without, and compare.
+- **Why:** In the PortScan rows, the most frequent patterns differ only in
+  destination port (9877, 5850, 49176, ...), because each probe targets a
+  different port. A model given the port could learn "these specific
+  ports mean PortScan in this capture", which wouldn't generalize to a
+  scan on a different network. Whether that actually happens can only be
+  measured by training both ways.
+- **Alternatives considered:** Dropping it now — rejected; the port may
+  still carry legitimate signal (well-known service ports vs. ephemeral
+  ports) and the comparison is cheap. Keeping it without checking —
+  rejected; the memorization risk is concrete enough to test.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Binary classification: benign vs. attack. `BENIGN` rows
+  map to the benign class; `DDoS` and `PortScan` both map to attack.
+  Classifier detections are emitted as `AlertKind::MlFlagged`.
+- **Why:** Simpler and more robust than a three-way split. The rule-based
+  detectors already say *which* attack is happening; the ML classifier's
+  job in this project is to show whether a learned model can tell attack
+  traffic from benign traffic, which is also the cleaner comparison for
+  the rule-based vs. ML evaluation. It also sidesteps the dataset's gaps
+  between its attack labels and this project's detectors (its "DDoS" is
+  largely an HTTP flood, not the SYN flood `syn_flood.rs` targets).
+- **Alternatives considered:** Three classes (BENIGN / DDoS / PortScan) —
+  rejected; it would tell an operator which attack the model thinks it
+  is, but ties the model to CICIDS's attack categories, which don't map
+  cleanly onto this project's detectors.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Model training lives in its own binary, separate from the
+  `rustsentry` detector binary. It reads
+  `test-data/datasets/cleaned/friday_features.csv` (produced by
+  `scripts/clean_cicids.sql`), trains with `linfa`, and writes the trained
+  model to a file that `detect::ml_classifier` loads at startup.
+- **Why:** Training is an offline, occasional step with different
+  dependencies (CSV loading, train/test splitting, evaluation metrics)
+  from the live pipeline. Keeping it out of `rustsentry` means the
+  detector binary doesn't carry training code, and retraining doesn't
+  touch the capture path.
+- **Alternatives considered:** A `--train` mode inside `rustsentry` —
+  rejected; mixes an offline batch job into a long-running capture tool.
+  Training in Python and exporting the model — rejected per the
+  09/30/2026 `linfa` decision.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Reproduce CICFlowMeter's first-packet double count in
+  `flow::connection`, and keep both `packet_length_mean` and
+  `average_packet_size` as features. CICFlowMeter adds each flow's first
+  packet to its *overall* packet-length statistics twice; the connection
+  table now does the same for `min_packet_length`, `max_packet_length`,
+  `packet_length_mean`, `packet_length_std`, `packet_length_variance`,
+  and `average_packet_size`.
+- **Why:** The two features were going to be merged on the assumption
+  they're identical — true in the original Rust code, but they differ in
+  495,917 of 511,928 rows of the cleaned data. One-packet-each-way flows
+  show why: for a SYN-scan probe (2 bytes) and its RST reply (6 bytes),
+  the dataset has `packet_length_mean` 3.33 and `packet_length_std` 2.31
+  (mean and sample std of {2, 2, 6}) and `average_packet_size` 5.0
+  ((2 + 2 + 6) / 2 — the inflated sum divided by the real packet count),
+  where the correct mean is 4.0. Verified across the whole cleaned
+  dataset: `average_packet_size` × n equals `packet_length_mean` × (n + 1)
+  in every row. The direction-specific length columns are correct (their
+  means equal total length / packet count in all rows), and `Flow
+  Bytes/s` and `Flow Packets/s` use the real totals, so those stay
+  computed normally. Same reasoning as the Ethernet padding entry: live
+  features must match the training data, even where the training data is
+  wrong. With the bug reproduced, the two features carry different values
+  again, so neither is redundant.
+- **Alternatives considered:** Reproducing the bug but still dropping
+  `packet_length_mean` — rejected; once both match the dataset they're
+  distinct (though highly correlated) inputs, and a decision tree handles
+  correlated features fine. Dropping all six overall-length features and
+  relying on the correct forward/backward ones — rejected; discards
+  information the fix makes usable.

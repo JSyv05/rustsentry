@@ -25,6 +25,11 @@ pub struct PacketSummary {
     pub protocol: Protocol,
     pub tcp_flags: Option<TcpFlags>,
     pub payload_len: usize,
+    /// Bytes after the IP packet inside the Ethernet frame: padding added
+    /// to frames under Ethernet's 60-byte minimum. Not part of
+    /// `payload_len`, but CICFlowMeter counts it as payload, so
+    /// `flow::connection` adds it back to match the training data.
+    pub eth_padding: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,6 +55,10 @@ pub fn parse_frame(_raw: &[u8], timestamp_micros: i64) -> Option<PacketSummary> 
     match ethernet_packet.get_ethertype() {
         EtherTypes::Ipv4 => {
             let ipv4_packet = Ipv4Packet::new(ethernet_packet.payload())?;
+            let eth_padding = ethernet_packet
+                .payload()
+                .len()
+                .saturating_sub(ipv4_packet.get_total_length() as usize);
 
             match ipv4_packet.get_next_level_protocol() {
                 IpNextHeaderProtocols::Tcp => {
@@ -71,6 +80,7 @@ pub fn parse_frame(_raw: &[u8], timestamp_micros: i64) -> Option<PacketSummary> 
                             rst: flags & PnetTcpFlags::RST != 0,
                         }),
                         payload_len: tcp_packet.payload().len(),
+                        eth_padding,
                     })
                 }
 
@@ -86,6 +96,7 @@ pub fn parse_frame(_raw: &[u8], timestamp_micros: i64) -> Option<PacketSummary> 
                         protocol: Protocol::Udp,
                         tcp_flags: None,
                         payload_len: udp_packet.payload().len(),
+                        eth_padding,
                     })
                 }
 
@@ -101,6 +112,7 @@ pub fn parse_frame(_raw: &[u8], timestamp_micros: i64) -> Option<PacketSummary> 
                         protocol: Protocol::Icmp,
                         tcp_flags: None,
                         payload_len: icmp_packet.payload().len(),
+                        eth_padding,
                     })
                 }
 
@@ -113,6 +125,7 @@ pub fn parse_frame(_raw: &[u8], timestamp_micros: i64) -> Option<PacketSummary> 
                     protocol: Protocol::Other(other.0),
                     tcp_flags: None,
                     payload_len: ipv4_packet.payload().len(),
+                    eth_padding,
                 }),
             }
         }
@@ -171,6 +184,7 @@ mod tests {
             })
         );
         assert_eq!(summary.payload_len, 99);
+        assert_eq!(summary.eth_padding, 0, "153-byte frame needs no padding");
     }
 
     // One real UDP frame (a DNS query), pulled the same way:
@@ -273,5 +287,50 @@ mod tests {
         assert_eq!(summary.protocol, Protocol::Other(47));
         assert_eq!(summary.tcp_flags, None);
         assert_eq!(summary.payload_len, 0);
+    }
+
+    // Hand-built nmap-style SYN probe: 14 (Ethernet) + 20 (IP) + 24 (TCP
+    // with an MSS option) = 58 bytes, padded to Ethernet's 60-byte minimum.
+    #[rustfmt::skip]
+    const PADDED_SYN_FRAME: [u8; 60] = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, // dst MAC
+        0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, // src MAC
+        0x08, 0x00,                         // ethertype: IPv4
+        0x45, 0x00,                         // version/IHL, DSCP/ECN
+        0x00, 0x2c,                         // total length: 44
+        0x00, 0x00,                         // identification
+        0x00, 0x00,                         // flags/fragment offset
+        0x40,                               // TTL
+        0x06,                               // protocol: TCP
+        0x00, 0x00,                         // header checksum (unvalidated)
+        0x0a, 0x00, 0x00, 0x01,             // src IP: 10.0.0.1
+        0x0a, 0x00, 0x00, 0x02,             // dst IP: 10.0.0.2
+        0x9c, 0x40,                         // src port: 40000
+        0x00, 0x50,                         // dst port: 80
+        0x00, 0x00, 0x00, 0x00,             // sequence number
+        0x00, 0x00, 0x00, 0x00,             // ack number
+        0x60, 0x02,                         // data offset 6 (24 bytes), SYN
+        0x04, 0x00,                         // window: 1024
+        0x00, 0x00,                         // checksum (unvalidated)
+        0x00, 0x00,                         // urgent pointer
+        0x02, 0x04, 0x05, 0xb4,             // option: MSS 1460
+        0x00, 0x00,                         // Ethernet padding
+    ];
+
+    // Padding must not be counted as payload, but must be reported
+    // separately so flow::connection can match CICFlowMeter's lengths.
+    #[test]
+    fn padding_is_reported_separately_from_payload() {
+        let summary = parse_frame(&PADDED_SYN_FRAME, 0).expect("frame should parse");
+
+        assert_eq!(summary.payload_len, 0);
+        assert_eq!(summary.eth_padding, 2);
+        assert_eq!(
+            summary.tcp_flags,
+            Some(TcpFlags {
+                syn: true,
+                ..TcpFlags::default()
+            })
+        );
     }
 }

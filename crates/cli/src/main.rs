@@ -6,6 +6,7 @@ use capture::{FrameEvent, FrameSource, LiveCapture, PcapFileReplay};
 use chrono::DateTime;
 use clap::Parser;
 use detect::{Alert, DetectorConfig};
+use flow::connection::ConnectionTable;
 use flow::{FlowKey, SlidingWindowCounters};
 use parser::MICROS_PER_SEC;
 use std::fs::{self, OpenOptions};
@@ -15,6 +16,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 const SYSTEM_CONFIG: &str = "/etc/rustsentry/thresholds.toml";
 const DEFAULT_CONFIG: &str = include_str!("../../../config/thresholds.toml");
+
+// Connection table limits (ML feature extraction). 120 s matches the flow
+// timeout CICIDS2017 was generated with; the idle timeout and cap bound
+// memory under floods. Candidates for thresholds.toml once tuned.
+const CONNECTION_FLOW_TIMEOUT_SECS: u64 = 120;
+const CONNECTION_IDLE_TIMEOUT_SECS: u64 = 30;
+const MAX_CONNECTIONS: usize = 100_000;
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -102,11 +110,21 @@ fn write_alerts(out: &mut dyn Write, alerts: Vec<Alert>) -> anyhow::Result<()> {
 
 fn tick(
     counters: &mut SlidingWindowCounters,
+    connections: &mut ConnectionTable,
     cfg: &DetectorConfig,
     now_micros: i64,
     out: &mut dyn Write,
 ) -> anyhow::Result<()> {
     counters.evict_stale(now_micros);
+    connections.expire_idle(now_micros);
+    // Nothing consumes finished connections until the ML classifier lands
+    // (week 11); drain them so the buffer doesn't grow unbounded.
+    let finished = connections.drain_finished();
+    tracing::debug!(
+        "{} connections finished, {} active",
+        finished.len(),
+        connections.active_count()
+    );
     dump(counters, now_micros);
     write_alerts(out, detect::syn_flood::check(counters, cfg, now_micros))?;
     write_alerts(out, detect::port_scan::check(counters, cfg, now_micros))?;
@@ -167,6 +185,11 @@ fn main() -> anyhow::Result<()> {
     tracing::info!("rustsentry starting up");
 
     let mut counters = SlidingWindowCounters::new(cfg.window_secs);
+    let mut connections = ConnectionTable::new(
+        CONNECTION_FLOW_TIMEOUT_SECS,
+        CONNECTION_IDLE_TIMEOUT_SECS,
+        MAX_CONNECTIONS,
+    );
     loop {
         match source.next_frame()? {
             FrameEvent::Frame(frame) => {
@@ -178,6 +201,7 @@ fn main() -> anyhow::Result<()> {
                     };
 
                     counters.record(key, &summary);
+                    connections.record(&summary);
 
                     if is_due(
                         &mut next_dump_micros,
@@ -186,6 +210,7 @@ fn main() -> anyhow::Result<()> {
                     ) {
                         tick(
                             &mut counters,
+                            &mut connections,
                             &cfg,
                             summary.timestamp_micros,
                             &mut *alert_out,
@@ -201,11 +226,24 @@ fn main() -> anyhow::Result<()> {
                         .as_micros() as i64;
 
                     if is_due(&mut next_dump_micros, dump_interval_micros, now_micros) {
-                        tick(&mut counters, &cfg, now_micros, &mut *alert_out)?;
+                        tick(
+                            &mut counters,
+                            &mut connections,
+                            &cfg,
+                            now_micros,
+                            &mut *alert_out,
+                        )?;
                     }
                 }
             }
-            FrameEvent::Eof => break,
+            FrameEvent::Eof => {
+                connections.finish_all();
+                tracing::debug!(
+                    "end of capture: {} connections finished",
+                    connections.drain_finished().len()
+                );
+                break;
+            }
         };
     }
 
