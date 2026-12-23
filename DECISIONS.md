@@ -733,3 +733,74 @@ a paper trail since your advisor is on sabbatical during grading.
   trade-off of embedding: after retraining, the built-in copy only updates
   on the next build, so a stale binary keeps the old model; the startup
   log line identifies which model is in use.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** The ML classifier emits at most one `MlFlagged` alert per
+  source host per tick. Each tick, every finished connection is classified,
+  the ones predicted as attack are grouped by their initiator IP (the host
+  that sent the first packet), and each group becomes one alert. The alert
+  names the initiator and reports how many of its finished connections
+  were flagged out of how many it had, plus how many distinct destination
+  hosts and ports they touched. These alerts then go through the same
+  cooldown as the rule-based ones.
+- **Why:** A flood or scan finishes thousands of connections per tick;
+  one alert per connection would bury the operator. Grouping by initiator
+  points at the host to act on, and the counts give a quick sense of
+  shape: many ports on one host looks like a scan, while many connections
+  to one port looks like a flood. The initiator is reliable because the
+  connection table records who opened each connection, unlike the
+  normalized 5-tuple key.
+- **Alternatives considered:** One alert per flagged connection — rejected
+  as unreadable under attack. Group by destination (victim) — would give
+  one alert for a distributed attack instead of one per attacker, but it
+  hides who is attacking and would merge unrelated scanners into one
+  alert. Known trade-off of grouping by source: a DDoS from N hosts
+  produces up to N alerts per cooldown period. The grouping is a single
+  key in `ml_classifier.rs`, so it is easy to change if this becomes a
+  problem.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Keep `destination_port` as a model feature. This closes
+  the deferred `destination_port` entry above.
+- **Why:** Trained both ways with the same seed and split (default
+  settings, max depth 12). With `destination_port`: F1 0.9994, false
+  positive rate 0.10%, DDoS caught 99.94%, PortScan caught 99.96%. Without
+  it: F1 0.9993, false positive rate 0.11%, DDoS 99.92%, PortScan 99.95%.
+  The difference is noise, so the concern that the model would just
+  memorize the victim's port (80 for the DDoS) didn't materialize; the top
+  features are size and timing (`packet_length_mean`,
+  `total_length_fwd_packets`, `flow_duration`), not the port. With no
+  measurable cost either way, keeping it avoids an extra special case in
+  the feature list.
+- **Alternatives considered:** Drop it — reasonable, and the right call if
+  later validation on our own captures shows port-specific false
+  positives. Re-running the comparison takes one command:
+  `cargo run --release -p train -- --without destination_port`.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Finish connections after 30 seconds without traffic (idle
+  timeout), in addition to CICFlowMeter's 120 second flow timeout, and cap
+  the connection table at 100,000 connections, evicting the least
+  recently active one when full. This is a deliberate departure from how
+  the training data was generated: CICFlowMeter has no idle timeout.
+- **Why:** Memory. A SYN flood with randomized source ports creates a new
+  connection for every packet, and none of them ever send a FIN or RST.
+  With only the 120 second timeout, every one of those connections would
+  stay in memory for two minutes. The idle timeout clears them out much
+  sooner, and the cap guarantees a ceiling no matter what. It also gets
+  dead connections to the classifier sooner, so alerts arrive faster.
+- **Alternatives considered:** Match CICFlowMeter exactly (120 seconds
+  only) — rejected; memory would be unbounded under exactly the attacks
+  we're trying to detect. Known trade-off: a long-lived benign connection
+  with a quiet gap over 30 seconds (an idle SSH session, keep-alive HTTP)
+  is split into multiple connections, where the dataset would have kept
+  it whole. The pieces have feature values the model never saw in
+  training, which could cause false positives. The three values are
+  constants in `crates/cli/src/main.rs` for now and are candidates for
+  `config/thresholds.toml` once they've been tuned against real captures.
