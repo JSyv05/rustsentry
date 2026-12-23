@@ -5,17 +5,23 @@ use anyhow::Context;
 use capture::{FrameEvent, FrameSource, LiveCapture, PcapFileReplay};
 use chrono::DateTime;
 use clap::Parser;
+use detect::cooldown::AlertCooldown;
+use detect::ml_classifier::MlClassifier;
 use detect::{Alert, DetectorConfig};
 use flow::connection::ConnectionTable;
 use flow::{FlowKey, SlidingWindowCounters};
 use parser::MICROS_PER_SEC;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 const SYSTEM_CONFIG: &str = "/etc/rustsentry/thresholds.toml";
 const DEFAULT_CONFIG: &str = include_str!("../../../config/thresholds.toml");
+const SYSTEM_MODEL: &str = "/etc/rustsentry/model.json";
+// Committed default model (see DECISIONS.md), so ML detection works with no
+// setup. Retraining changes this built-in copy only after a rebuild.
+const DEFAULT_MODEL: &str = include_str!("../../../models/decision_tree.json");
 
 // Connection table limits (ML feature extraction). 120 s matches the flow
 // timeout CICIDS2017 was generated with; the idle timeout and cap bound
@@ -46,6 +52,16 @@ struct Args {
 
     #[arg(long = "alert-log", value_name = "PATH")]
     alert_log: Option<PathBuf>,
+
+    /// Trained model from `rustsentry-train`. Defaults to
+    /// /etc/rustsentry/model.json if present, else the built-in model.
+    #[arg(long = "model", value_name = "PATH", conflicts_with = "no_ml")]
+    model: Option<PathBuf>,
+
+    /// Run only the rule-based detectors (e.g. for rule-based vs. ML
+    /// comparisons).
+    #[arg(long = "no-ml")]
+    no_ml: bool,
 }
 
 fn load_config(explicit: Option<&str>) -> anyhow::Result<DetectorConfig> {
@@ -66,6 +82,20 @@ fn load_config(explicit: Option<&str>) -> anyhow::Result<DetectorConfig> {
         },
     };
     toml::from_str(&text).with_context(|| format!("parsing config ({source})"))
+}
+
+/// Same layering as `load_config`: an explicit `--model`, then the system
+/// path, then the model compiled into the binary.
+fn load_classifier(explicit: Option<&Path>) -> anyhow::Result<(MlClassifier, String)> {
+    if let Some(path) = explicit {
+        return Ok((MlClassifier::load(path)?, path.display().to_string()));
+    }
+    let system = Path::new(SYSTEM_MODEL);
+    if system.exists() {
+        return Ok((MlClassifier::load(system)?, SYSTEM_MODEL.to_string()));
+    }
+    let classifier = MlClassifier::from_json(DEFAULT_MODEL).context("loading built-in model")?;
+    Ok((classifier, "built-in model".to_string()))
 }
 
 fn is_due(dump_micros: &mut Option<i64>, dump_interval: i64, now_micros: i64) -> bool {
@@ -111,25 +141,40 @@ fn write_alerts(out: &mut dyn Write, alerts: Vec<Alert>) -> anyhow::Result<()> {
 fn tick(
     counters: &mut SlidingWindowCounters,
     connections: &mut ConnectionTable,
+    classifier: Option<&MlClassifier>,
+    cooldown: &mut AlertCooldown,
     cfg: &DetectorConfig,
     now_micros: i64,
     out: &mut dyn Write,
 ) -> anyhow::Result<()> {
     counters.evict_stale(now_micros);
     connections.expire_idle(now_micros);
-    // Nothing consumes finished connections until the ML classifier lands
-    // (week 11); drain them so the buffer doesn't grow unbounded.
+    dump(counters, now_micros);
+    let mut alerts = detect::syn_flood::check(counters, cfg, now_micros);
+    alerts.extend(detect::port_scan::check(counters, cfg, now_micros));
+    alerts.extend(classify_finished(connections, classifier, now_micros));
+    write_alerts(out, cooldown.filter(alerts, now_micros))?;
+    out.flush()?;
+    Ok(())
+}
+
+/// Drains finished connections and, if a model is loaded, classifies them.
+/// Draining happens either way so the finished buffer can't grow unbounded.
+fn classify_finished(
+    connections: &mut ConnectionTable,
+    classifier: Option<&MlClassifier>,
+    now_micros: i64,
+) -> Vec<Alert> {
     let finished = connections.drain_finished();
     tracing::debug!(
         "{} connections finished, {} active",
         finished.len(),
         connections.active_count()
     );
-    dump(counters, now_micros);
-    write_alerts(out, detect::syn_flood::check(counters, cfg, now_micros))?;
-    write_alerts(out, detect::port_scan::check(counters, cfg, now_micros))?;
-    out.flush()?;
-    Ok(())
+    match classifier {
+        Some(classifier) => classifier.classify(&finished, now_micros),
+        None => Vec::new(),
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -185,6 +230,26 @@ fn main() -> anyhow::Result<()> {
     tracing::info!("rustsentry starting up");
 
     let mut counters = SlidingWindowCounters::new(cfg.window_secs);
+    let classifier = if args.no_ml {
+        tracing::info!("--no-ml given; ML classifier disabled");
+        None
+    } else {
+        let (classifier, source) = load_classifier(args.model.as_deref())?;
+        let training = classifier.training();
+        tracing::info!(
+            "ML classifier loaded from {} (trained on {}, seed {}, test F1 {:.4}, FPR {:.4})",
+            source,
+            training.dataset,
+            training.seed,
+            training.test_metrics.f1(),
+            training.test_metrics.false_positive_rate()
+        );
+        Some(classifier)
+    };
+    let mut cooldown = AlertCooldown::new(cfg.alert_cooldown_secs);
+    // Packet time of the last frame, used as "now" at end of capture.
+    let mut last_packet_micros = 0;
+
     let mut connections = ConnectionTable::new(
         CONNECTION_FLOW_TIMEOUT_SECS,
         CONNECTION_IDLE_TIMEOUT_SECS,
@@ -202,6 +267,7 @@ fn main() -> anyhow::Result<()> {
 
                     counters.record(key, &summary);
                     connections.record(&summary);
+                    last_packet_micros = summary.timestamp_micros;
 
                     if is_due(
                         &mut next_dump_micros,
@@ -211,6 +277,8 @@ fn main() -> anyhow::Result<()> {
                         tick(
                             &mut counters,
                             &mut connections,
+                            classifier.as_ref(),
+                            &mut cooldown,
                             &cfg,
                             summary.timestamp_micros,
                             &mut *alert_out,
@@ -229,6 +297,8 @@ fn main() -> anyhow::Result<()> {
                         tick(
                             &mut counters,
                             &mut connections,
+                            classifier.as_ref(),
+                            &mut cooldown,
                             &cfg,
                             now_micros,
                             &mut *alert_out,
@@ -237,11 +307,13 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             FrameEvent::Eof => {
+                // Replay ended: whatever is still open won't get more
+                // packets, so finish and classify it before exiting.
                 connections.finish_all();
-                tracing::debug!(
-                    "end of capture: {} connections finished",
-                    connections.drain_finished().len()
-                );
+                let alerts =
+                    classify_finished(&mut connections, classifier.as_ref(), last_packet_micros);
+                write_alerts(&mut *alert_out, cooldown.filter(alerts, last_packet_micros))?;
+                alert_out.flush()?;
                 break;
             }
         };
@@ -287,6 +359,14 @@ mod tests {
         let second: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(second["kind"], "PortScan");
         assert_eq!(second["target"], "10.0.0.3");
+    }
+
+    // Guards the committed model: a broken file, or one retrained with
+    // features this build can't produce, fails here instead of at startup.
+    #[test]
+    fn built_in_model_loads() {
+        let classifier = MlClassifier::from_json(DEFAULT_MODEL).expect("built-in model loads");
+        assert!(classifier.training().train_rows > 0);
     }
 
     #[test]

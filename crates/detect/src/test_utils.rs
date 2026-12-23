@@ -40,6 +40,19 @@ pub fn sample_tcp_packet(
     }
 }
 
+pub fn sample_udp_packet(
+    src_ip: IpAddr,
+    dst_ip: IpAddr,
+    src_port: Option<u16>,
+    dst_port: Option<u16>,
+) -> PacketSummary {
+    PacketSummary {
+        protocol: Protocol::Udp,
+        tcp_flags: None,
+        ..sample_tcp_packet(src_ip, dst_ip, src_port, dst_port, None)
+    }
+}
+
 pub fn sample_config(
     window_secs: u64,
     syn_without_ack_threshold: u64,
@@ -51,5 +64,6 @@ pub fn sample_config(
         syn_without_ack_threshold,
         distinct_ports_threshold,
         dump_interval_secs,
+        alert_cooldown_secs: 60,
     }
 }

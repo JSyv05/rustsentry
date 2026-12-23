@@ -7,4 +7,6 @@ test-data/datasets/*
 !test-data/datasets/.gitkeep
 *.model
 *.json
+# The default model is compiled into rustsentry, so it must be committed.
+!models/decision_tree.json
 *.jsonl

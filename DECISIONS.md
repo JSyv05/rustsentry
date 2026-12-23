@@ -628,3 +628,108 @@ a paper trail since your advisor is on sabbatical during grading.
   correlated features fine. Dropping all six overall-length features and
   relying on the correct forward/backward ones — rejected; discards
   information the fix makes usable.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** The port scan detector only counts a packet's destination
+  port toward `distinct_dst_ports` when the packet looks like a request,
+  decided per protocol in `SlidingWindowCounters::record`:
+  - **TCP:** only packets without ACK — connection-opening SYNs (`nmap
+    -sS`/`-sT` probes) and FIN/Null/Xmas probes. Skips SYN-ACKs and all
+    established traffic.
+  - **UDP:** only packets to destination ports below 1024.
+  - **Anything else:** never counted.
+- **Why:** Replaying the 4SICS capture with the ML classifier wired in
+  showed 1,187 port scan alerts, 1,185 of them for `10.10.10.10` — an
+  S7comm server answering clients on port 102. The detector counted every
+  packet's destination port, so the server's replies, which go to each
+  client's random source port, looked like probes to many ports. After
+  this change the same replay produces 0 port scan alerts. UDP has no
+  handshake, so flags can't separate requests from replies; but requests
+  go to service ports while replies go back to high ephemeral client
+  ports, so a below-1024 rule keeps busy UDP servers (DNS, NTP, syslog)
+  from looking like scanners while still catching UDP scans of the common
+  service ports. Regression tests in `port_scan.rs` cover server SYN-ACKs
+  and UDP server replies (both fail without this rule), plus SYN, FIN, and
+  UDP scans.
+- **Alternatives considered:** Counting only SYN packets — rejected; still
+  counted servers' SYN-ACKs (SYN flag set), dropped UDP scan detection
+  entirely, and missed FIN/Null/Xmas scans. Counting all UDP — rejected;
+  brings back the server false positive for UDP services. Known gaps,
+  accepted: UDP scans of ports at or above 1024 aren't counted; TCP ACK
+  scans (`nmap -sA`) aren't counted, since their probes carry ACK; and the
+  detector still takes the per-flow maximum, so a scan spread across many
+  hosts is undercounted (noted earlier, not addressed here).
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Suppress repeat alerts with a cooldown: once an alert of a
+  given kind has been emitted for a given target, further alerts with the
+  same (kind, target) are dropped until `alert_cooldown_secs` (default 60,
+  in `config/thresholds.toml`) has passed. Implemented once, as
+  `detect::cooldown::AlertCooldown`, and applied in `cli`'s `tick()` to the
+  combined output of every detector — `syn_flood`, `port_scan`, and the ML
+  classifier — including the final batch at end of replay. The detectors'
+  `check()`/`classify()` functions stay stateless.
+- **Why:** Detectors re-evaluate their whole window every tick, so a
+  source that stays over a threshold was re-alerted every 5 seconds for as
+  long as the attack lasted (part of why the 4SICS replay produced 1,187
+  port scan alerts before the 12/22 counting fix). That inflates alert
+  counts and false-positive numbers in the evaluation without adding
+  information. A cooldown still re-alerts periodically during a long
+  attack, so an ongoing attack stays visible. Keeping suppression in one
+  shared filter gives every detector identical behavior and keeps each
+  detector testable as a pure function of its input. Keyed on (kind,
+  target), so a port scan and a SYN flood from the same host are reported
+  independently. Uses the pipeline's `now_micros` (packet time in replay,
+  wall clock live, per the 09/17/2026 entry), so replays stay
+  deterministic. Entries older than the cooldown are dropped on each call,
+  so its memory is bounded by the number of currently-alerting sources.
+  `alert_cooldown_secs` has a serde default, so config files written
+  before the setting existed still load. Verified on the 4SICS replay:
+  consecutive ML alerts for the same source are never closer than 60.0 s.
+  Evaluation consequence: alert counts now measure cooldown windows
+  containing an attack, not ticks; detection latency should be measured
+  from the *first* alert per attack, which the cooldown never delays.
+- **Alternatives considered:** Alert only on state change (once when a source
+  crosses the threshold, silent until it drops below and crosses again) —
+  rejected; fewest alerts, but gives no sign during a long attack that
+  it's still happening. State change plus an "attack ended" alert —
+  rejected for now; useful for measuring attack duration, but needs more
+  state and a new alert type. Suppression inside each detector — rejected;
+  duplicates the logic three times and makes the detectors stateful and
+  harder to test.
+
+---
+
+- **Date:** 12/22/2026
+- **Decision:** Ship a default ML model with `rustsentry`. The model
+  trained with the default settings (`models/decision_tree.json`: seed 42,
+  max depth 12, all 39 model features) is committed to the repo and
+  compiled into the binary with `include_str!`. At startup the classifier
+  is loaded from, in order: `--model <path>`, then
+  `/etc/rustsentry/model.json` if it exists, then the built-in copy. A new
+  `--no-ml` flag runs only the rule-based detectors.
+- **Why:** Before this, ML detection only ran when `--model` was passed,
+  and producing a model meant downloading CICIDS2017, running
+  `scripts/clean_cicids.sql`, and running `rustsentry-train` first — too
+  much setup for anyone demoing or grading the project. This layering is
+  the same one `load_config` already uses for `thresholds.toml` (explicit
+  path, system path, built-in default), so the two behave consistently.
+  Committing the model (~39 KB) also makes the evaluation reproducible:
+  the numbers in the report come from one specific, version-controlled
+  model whose training settings and test metrics are stored inside it.
+  `.gitignore` gets an exception (`!models/decision_tree.json`), since
+  `*.json` would otherwise exclude it. `--no-ml` supports the rule-based
+  vs. ML comparison, now that ML is on by default. A test in `cli` loads
+  the built-in model, so a corrupt or mismatched committed model fails
+  the test suite rather than at startup. Startup logs which source the
+  model came from, plus its seed and test F1/FPR.
+- **Alternatives considered:** Embedding only — rejected; swapping models
+  would always require a rebuild. System path only — rejected; nothing
+  works out of the box until someone installs a model file. Known
+  trade-off of embedding: after retraining, the built-in copy only updates
+  on the next build, so a stale binary keeps the old model; the startup
+  log line identifies which model is in use.

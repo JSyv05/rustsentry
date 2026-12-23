@@ -135,7 +135,15 @@ impl SlidingWindowCounters {
             state.ack_count += 1;
         }
 
-        if let Some(port) = packet.dst_port {
+        let counts = match packet.protocol {
+            Protocol::Tcp => !flags.ack,
+            Protocol::Udp => packet.dst_port.is_some_and(|p| p < 1024),
+            _ => false,
+        };
+
+        if let Some(port) = packet.dst_port
+            && counts
+        {
             state
                 .distinct_dst_ports
                 .insert(port, packet.timestamp_micros);

@@ -7,10 +7,9 @@ version.workspace = true
 parser = { path = "../parser" }
 flow = { path = "../flow" }
 serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
 linfa = "0.7"
 linfa-trees = { version = "0.7", features = ["serde"] }  # decision tree; serde for the model file
 linfa-logistic = "0.7"    # logistic regression — alternative starting point
 ndarray = "0.15"          # feature vectors / linfa's array type
-
-[dev-dependencies]
-serde_json.workspace = true

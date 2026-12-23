@@ -181,4 +181,103 @@ mod tests {
 
         assert!(super::check(&ctr, &cfg, later).is_empty());
     }
+
+    // Records one packet per port, threshold-many ports, and runs the check.
+    fn check_one_per_port(packet_for_port: impl Fn(u16) -> PacketSummary) -> Vec<crate::Alert> {
+        let cfg = test_utils::sample_config(
+            WINDOW_SECS,
+            SYN_WITHOUT_ACK_THRESHOLD,
+            DISTINCT_PORTS_THRESHOLD,
+            DUMP_INTERVAL_SECS,
+        );
+        let mut ctr = SlidingWindowCounters::new(cfg.window_secs);
+        for n in 0..cfg.distinct_ports_threshold {
+            test_utils::record_tcp_packet(&mut ctr, &packet_for_port(n as u16));
+        }
+        super::check(&ctr, &cfg, 0)
+    }
+
+    // Regression test for the 4SICS false positive: a server's SYN-ACK
+    // replies go to many client source ports, which isn't a scan.
+    #[test]
+    fn server_syn_acks_to_many_client_ports_no_alert() {
+        let server = test_utils::ip(1);
+        let syn_ack = TcpFlags {
+            syn: true,
+            ack: true,
+            ..TcpFlags::default()
+        };
+        let alerts = check_one_per_port(|n| {
+            test_utils::sample_tcp_packet(
+                server,
+                test_utils::ip(0),
+                Some(102),
+                Some(50_000 + n),
+                Some(syn_ack),
+            )
+        });
+        assert!(alerts.is_empty());
+    }
+
+    #[test]
+    fn syn_scan_alerts_on_scanner() {
+        let scanner = test_utils::ip(0);
+        let syn = TcpFlags {
+            syn: true,
+            ..TcpFlags::default()
+        };
+        let alerts = check_one_per_port(|n| {
+            test_utils::sample_tcp_packet(
+                scanner,
+                test_utils::ip(1),
+                Some(40_000),
+                Some(n + 1),
+                Some(syn),
+            )
+        });
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].target, scanner);
+    }
+
+    // FIN/Null/Xmas probes carry no ACK, so they count like SYNs do.
+    #[test]
+    fn fin_scan_alerts_on_scanner() {
+        let scanner = test_utils::ip(0);
+        let fin = TcpFlags {
+            fin: true,
+            ..TcpFlags::default()
+        };
+        let alerts = check_one_per_port(|n| {
+            test_utils::sample_tcp_packet(
+                scanner,
+                test_utils::ip(1),
+                Some(40_000),
+                Some(n + 1),
+                Some(fin),
+            )
+        });
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].target, scanner);
+    }
+
+    // UDP has no handshake; replies go back to high client ports, so a busy
+    // UDP server (DNS here) must not look like a scanner.
+    #[test]
+    fn udp_server_replies_to_high_ports_no_alert() {
+        let dns_server = test_utils::ip(1);
+        let alerts = check_one_per_port(|n| {
+            test_utils::sample_udp_packet(dns_server, test_utils::ip(0), Some(53), Some(50_000 + n))
+        });
+        assert!(alerts.is_empty());
+    }
+
+    #[test]
+    fn udp_scan_of_low_ports_alerts_on_scanner() {
+        let scanner = test_utils::ip(0);
+        let alerts = check_one_per_port(|n| {
+            test_utils::sample_udp_packet(scanner, test_utils::ip(1), Some(40_000), Some(n + 1))
+        });
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].target, scanner);
+    }
 }
