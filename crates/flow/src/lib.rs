@@ -112,6 +112,8 @@ impl SlidingWindowCounters {
 
     pub fn record(&mut self, key: FlowKey, packet: &PacketSummary) {
         let flags = packet.tcp_flags.unwrap_or_default();
+
+        const PORT_LIMIT: u16 = 1024;
         let contribution = PacketContribution {
             syn: flags.syn,
             ack: flags.ack,
@@ -137,7 +139,7 @@ impl SlidingWindowCounters {
 
         let counts = match packet.protocol {
             Protocol::Tcp => !flags.ack,
-            Protocol::Udp => packet.dst_port.is_some_and(|p| p < 1024),
+            Protocol::Udp => packet.dst_port.is_some_and(|p| p < PORT_LIMIT),
             _ => false,
         };
 
